@@ -56,6 +56,8 @@ without re-exporting the engine.
 
 ## What it achieves
 
+The original table below uses different lookahead budgets. In a [matched 80 ms evaluation](native_cursor_evaluation/README.md), both retrained codec baselines had lower unshifted Mandarin error against MMS. After development-set clock calibration, both paired intervals included zero. The waveform tracker still had higher error on the shared test subset.
+
 **Research evaluation** (Qwen3-TTS, 800 held-out texts in four groups of 200: plain
 Chinese, Chinese with numbers, Chinese with symbols, English; text supplied in 2–8
 character chunks; reference = Qwen3-ForcedAligner; three seeds):
