@@ -39,6 +39,9 @@ codec 类 TTS 在把语音解码成波形之前，先产生离散的语音 token
 只训练观察器（约 2M 参数），监督来自 Qwen3-ForcedAligner 的起点时间。TTS 生成器、
 语音 tokenizer 与波形解码器保持原样，因此可以直接加到现有部署上，引擎照常使用已导出的产物。
 
+算例（`占比99%。`）与训练、推理伪代码见
+[native_cursor_algorithm.md](native_cursor_algorithm.md)（英文）。
+
 <div align="center">
   <img src="assets/native_cursor_method.png" width="900" alt="X2-NativeCursor 总览">
 </div>

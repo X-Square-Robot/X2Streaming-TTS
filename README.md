@@ -32,7 +32,7 @@
 
 **X2Streaming-TTS + X2-NativeCursor** — watch the 14-second speech-and-highlight recording, explore the scenarios, or connect your engine in the browser.
 
-[Watch the recording](docs/assets/native_cursor_lab.mp4) · [Run locally](docs/quickstart.md)
+[Watch the recording](docs/assets/native_cursor_lab.mp4) · [Run locally](docs/quickstart.md) · [NativeCursor worked example](#worked-example) · [Pseudocode](#training-and-inference-pseudocode)
 
 <div align="center">
   <img src="docs/assets/native_cursor_use_cases.png" width="1000" alt="X2Streaming-TTS and X2-NativeCursor scenarios: speaking as text arrives, continuous narration, synchronized highlighting, playback-aware interruption, and dialogue history that retains played content">
@@ -56,6 +56,12 @@ submodule at commit `0745e4a8`.
 
 ## 🔥 News
 
+- **[2026-12-08] X2-NativeCursor: worked example and pseudocode, in this README.**
+  The [worked example](#worked-example) follows `占比99%。` from text commitment through
+  local matching to the published cursor. The
+  [pseudocode](#training-and-inference-pseudocode) states how the observer is trained
+  and how it runs. Matched-lookahead results are in the
+  [evaluation note](docs/native_cursor_evaluation/README.md).
 - **[2026-09-15] The [Demo website](https://x-square-robot.github.io/X2Streaming-TTS/) is live.** Explore X2Streaming-TTS and X2-NativeCursor, including a [14-second recording with audio](docs/assets/native_cursor_lab.mp4) showing synchronized text highlighting. Connect a compatible engine for interactive synthesis.
 - **[2026-09-09] X2-NativeCursor paper on arXiv.**
   [*X2-NativeCursor: Native-Token Text Progress Tracking for Incremental-Text Streaming Codec TTS*](https://arxiv.org/abs/2609.09677)
@@ -100,6 +106,8 @@ Each model card lists the files, SHA-256 checksums, usage and scope.
 - [What X2Streaming-TTS does](#what-x2streaming-tts-does)
 - [Results](#results)
 - [X2-NativeCursor: reading progress from native tokens](#x2-nativecursor-reading-progress-from-native-tokens)
+  - [Worked example](#worked-example)
+  - [Training and inference pseudocode](#training-and-inference-pseudocode)
 - [Getting started](#getting-started)
 - [Repository layout](#repository-layout)
 - [Status and limitations](#status-and-limitations)
@@ -251,6 +259,89 @@ order (`99%` → 百分之九十九). The generator, tokenizer and vocoder are u
   <img src="docs/assets/native_cursor_method.png" width="900" alt="X2-NativeCursor overview: TNPlan maps spoken labels to raw-text spans, a native-token encoder reads codebook-0 tokens, and a local matcher advances a monotone cursor">
   <p><em>Overview. (1) TNPlan maps spoken labels to original-text spans. (2) A native-token encoder and (3) a local matcher track the current label position before waveform decoding. Dashed paths are used only during training.</em></p>
 </div>
+
+### Worked example
+
+The text `占比99%。` arrives in three chunks: `占比`, `99`, `%。`. TNPlan releases a
+spoken label only when its reading can no longer change.
+
+| Step | Text so far | What TNPlan does | Labels released |
+| --- | --- | --- | --: |
+| 1 | `占比` | Both characters have a fixed reading. They are released. | 2 |
+| 2 | `占比99` | `99` may still become 九十九 or 百分之九十九. It waits. | 2 |
+| 3 | `占比99%。` | `%` and the sentence end fix the reading. 百分之九十九 is released at once. | 8 |
+
+Every label remembers the raw-text span that owns it. The six labels of 百分之九十九
+share one span, `99%`, which ends at character 5:
+
+| Spoken label | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Reading | 占 | 比 | 百 | 分 | 之 | 九 | 十 | 九 |
+| Owner span ends at | 1 | 2 | 5 | 5 | 5 | 5 | 5 | 5 |
+
+The observer keeps an internal position `mu` over the labels and publishes a cursor `r`
+in raw characters. Three frames, with illustrative positions:
+
+| Frame | `mu` | Furthest label `c` | Cursor `r` | Shown as spoken |
+| --- | --: | --: | --: | --- |
+| Before 百 | 2.4 | 2 | 2 | `占比│99%。` |
+| First label of `99%` | 3.2 | 3 | 5 | `占比99%│。` |
+| The estimate steps back | 2.8 | 3 | 5 | `占比99%│。` |
+
+At `mu = 2.4` the matcher scores the labels around label 2 (offsets −2 to +4) against
+the current token. The expected step is +0.8, so `mu` becomes 3.2. Reaching the first
+label of `99%` publishes the end of the whole span. When `mu` later steps back to 2.8,
+the cursor stays at 5: **the internal estimate may be revised, the published cursor
+never moves back.**
+
+### Training and inference pseudocode
+
+Both use the same matcher. `match(h, q, state, M)` scores the seven labels `q−2 … q+4`
+against the token feature `h` and returns one probability per offset. `M` is the number
+of labels released so far; labels outside `0 … M` are masked. `state` holds the
+fractional part of the position, the frames since the last advance and the mean recent
+step. **The only difference between training and inference is where the window is
+centred.**
+
+Training centres the window on the reference position of the previous frame, and
+shifts it on 30% of the frames:
+
+```text
+# u*[t]: reference label position of frame t, from Qwen3-ForcedAligner onsets
+
+for each frame t:
+    q  <- u*[t-1]                              # the reference, not a prediction
+    with probability 0.3:
+        q <- q + shift                         # shift in {-2, -1, +1, +2}
+                                               # with probabilities (0.2, 0.2, 0.4, 0.2)
+    q  <- clip(q, 0, M[t])
+    p  <- match(h[t], q, state, M[t])
+    k* <- clip(u*[t] - q, -2, +4)              # the offset that leads back to the reference
+    L_off += cross_entropy(p, k*)
+
+loss = L_off + 0.3 * L_content + 0.01 * L_rate
+```
+
+Inference centres the window on the observer's own previous estimate:
+
+```text
+mu <- 0; c <- 0; r <- 0
+
+when native token y[t+1] arrives:              # one frame (80 ms) of lookahead
+    q  <- floor(mu)                            # own estimate, no reference
+    p  <- match(h[t], q, state, M[t])
+    mu <- clip(mu + sum_k k * p[k], 0, M[t])   # may step back or skip
+    c  <- max(c, floor(mu))                    # furthest label reached
+    r  <- end of the furthest owner span among labels 1..c
+    emit r                                     # never moves back
+```
+
+The shifts put the window one or two labels off the reference, which is the situation
+the matcher meets at inference when its own estimate drifts. Training also reveals the
+text gradually, so labels that have not arrived are masked as they are at inference.
+Recovery from larger errors (a forced six-label displacement) is reported in the
+[evaluation note](docs/native_cursor_evaluation/README.md). Full notation, masks and
+loss definitions are in [docs/native_cursor_algorithm.md](docs/native_cursor_algorithm.md).
 
 | | Research evaluation | Engine acceptance |
 | --- | --- | --- |
