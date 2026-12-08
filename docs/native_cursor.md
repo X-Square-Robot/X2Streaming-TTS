@@ -50,6 +50,9 @@ Qwen3-ForcedAligner as supervision. The TTS generator, the speech tokenizer and 
 waveform decoder are untouched, so the mechanism can be added to an existing deployment
 without re-exporting the engine.
 
+A worked example (`占比99%。`) and the training and inference pseudocode are in
+[native_cursor_algorithm.md](native_cursor_algorithm.md).
+
 <div align="center">
   <img src="assets/native_cursor_method.png" width="900" alt="X2-NativeCursor overview">
 </div>

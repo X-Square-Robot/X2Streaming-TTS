@@ -32,7 +32,7 @@
 
 **X2Streaming-TTS + X2-NativeCursor**：观看 14 秒语音与随读高亮演示，浏览应用场景，也可在浏览器中连接自己的引擎进行交互。
 
-[观看带声音的演示视频](docs/assets/native_cursor_lab.mp4) · [本地启动](docs/quickstart.md)
+[观看带声音的演示视频](docs/assets/native_cursor_lab.mp4) · [本地启动](docs/quickstart.md) · [NativeCursor 算例](#算例) · [伪代码](#训练与推理伪代码)
 
 <div align="center">
   <img src="docs/assets/native_cursor_use_cases.png" width="1000" alt="X2Streaming-TTS 与 X2-NativeCursor 应用场景：边接收文本边发声、连续朗读、同步高亮、基于播放进度的打断处理，以及保留已播放内容的对话历史">
@@ -54,6 +54,10 @@ Streaming Text with Speech-State Inheritance*](https://arxiv.org/abs/2608.18661)
 
 ## 🔥 News
 
+- **[2026-12-08] X2-NativeCursor：算例与伪代码已写进本页。**
+  [算例](#算例)用 `占比99%。` 走一遍文本提交、局部匹配和游标发布；
+  [伪代码](#训练与推理伪代码)写明观察器怎样训练、怎样运行。同前瞻对照结果见
+  [评测说明](docs/native_cursor_evaluation/README.md)。
 - **[2026-09-15] [Demo 展示页](https://x-square-robot.github.io/X2Streaming-TTS/)上线。** 集中展示 X2Streaming-TTS 与 X2-NativeCursor，提供[带声音的 14 秒演示](docs/assets/native_cursor_lab.mp4)，观看原文随朗读同步高亮；连接兼容引擎后可交互合成。
 - **[2026-09-09] X2-NativeCursor 论文上线 arXiv。**
   [*X2-NativeCursor: Native-Token Text Progress Tracking for Incremental-Text Streaming Codec TTS*](https://arxiv.org/abs/2609.09677)
@@ -94,6 +98,8 @@ Streaming Text with Speech-State Inheritance*](https://arxiv.org/abs/2608.18661)
 - [X2Streaming-TTS 做了什么](#x2streaming-tts-做了什么)
 - [实验结果](#实验结果)
 - [X2-NativeCursor：从原生 token 读出朗读进度](#x2-nativecursor从原生-token-读出朗读进度)
+  - [算例](#算例)
+  - [训练与推理伪代码](#训练与推理伪代码)
 - [快速开始](#快速开始)
 - [仓库布局](#仓库布局)
 - [状态与限制](#状态与限制)
@@ -234,6 +240,82 @@ X2-NativeCursor 在**波形解码之前**就给出答案。每个 codebook-0 tok
   <img src="docs/assets/native_cursor_method.png" width="900" alt="X2-NativeCursor 总览：TNPlan 把读音标签映射到原文区间，原生 token 编码器读取 codebook-0 token，局部匹配器推进单调游标">
   <p><em>总览。(1) TNPlan 把每个读音标签对应到原文的哪几个字。(2) 原生 token 编码器与 (3) 局部匹配器在波形解码之前跟踪当前读到的位置。虚线路径只在训练时使用。</em></p>
 </div>
+
+### 算例
+
+原文 `占比99%。` 分三块到达：`占比`、`99`、`%。`。TNPlan 只在读法不会再变时才放出读音标签。
+
+| 步骤 | 已到达文本 | TNPlan 做什么 | 已放出标签数 |
+| --- | --- | --- | --: |
+| 1 | `占比` | 两个字读法固定，直接放出。 | 2 |
+| 2 | `占比99` | `99` 还可能读成"九十九"或"百分之九十九"，先等。 | 2 |
+| 3 | `占比99%。` | `%` 和句号把读法定下来，"百分之九十九"一次放出。 | 8 |
+
+每个标签都记着自己属于原文的哪一段。"百分之九十九"的六个标签共用同一段 `99%`，
+这一段结束在第 5 个字符：
+
+| 读音标签 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| 读音 | 占 | 比 | 百 | 分 | 之 | 九 | 十 | 九 |
+| 所属原文段的结束位置 | 1 | 2 | 5 | 5 | 5 | 5 | 5 | 5 |
+
+观察器内部维护一个落在标签上的位置 `mu`，对外发布按原文字符计的游标 `r`。
+下面三帧的数值仅作示意：
+
+| 帧 | `mu` | 到过的最远标签 `c` | 游标 `r` | 显示为已读 |
+| --- | --: | --: | --: | --- |
+| "百"之前 | 2.4 | 2 | 2 | `占比│99%。` |
+| `99%` 的第一个标签 | 3.2 | 3 | 5 | `占比99%│。` |
+| 内部估计回退 | 2.8 | 3 | 5 | `占比99%│。` |
+
+`mu = 2.4` 时，匹配器拿当前 token 去比对标签 2 附近的标签（偏移 −2 到 +4）。
+期望步长是 +0.8，`mu` 变成 3.2。一旦到达 `99%` 的第一个标签，就发布整段的结束位置。
+之后 `mu` 回退到 2.8，游标仍停在 5：**内部估计可以修正，对外发布的游标始终向前。**
+
+### 训练与推理伪代码
+
+两边用同一个匹配器。`match(h, q, state, M)` 用 token 特征 `h` 给 `q−2 … q+4` 这七个标签
+打分，返回每个偏移的概率。`M` 是目前已放出的标签数，`0 … M` 之外的标签被屏蔽。
+`state` 包含位置的小数部分、距上次前进的帧数、近期平均步长。
+**训练和推理的唯一区别是搜索窗口以哪里为中心。**
+
+训练时，窗口以上一帧的参考位置为中心，并在 30% 的帧上加偏移：
+
+```text
+# u*[t]：第 t 帧的参考标签位置，来自 Qwen3-ForcedAligner 的起点时间
+
+for each frame t:
+    q  <- u*[t-1]                              # 用参考位置，不用模型预测
+    with probability 0.3:
+        q <- q + shift                         # shift 取 {-2, -1, +1, +2}
+                                               # 概率 (0.2, 0.2, 0.4, 0.2)
+    q  <- clip(q, 0, M[t])
+    p  <- match(h[t], q, state, M[t])
+    k* <- clip(u*[t] - q, -2, +4)              # 指回参考位置的偏移
+    L_off += cross_entropy(p, k*)
+
+loss = L_off + 0.3 * L_content + 0.01 * L_rate
+```
+
+推理时，窗口以观察器自己上一帧的估计为中心：
+
+```text
+mu <- 0; c <- 0; r <- 0
+
+when native token y[t+1] arrives:              # 前瞻一帧（80 ms）
+    q  <- floor(mu)                            # 用自己的估计，没有参考
+    p  <- match(h[t], q, state, M[t])
+    mu <- clip(mu + sum_k k * p[k], 0, M[t])   # 可以回退，也可以跳过
+    c  <- max(c, floor(mu))                    # 到过的最远标签
+    r  <- 标签 1..c 中所属原文段的最远结束位置
+    emit r                                     # 始终向前
+```
+
+偏移让窗口偏离参考位置一到两个标签，这正是推理时自身估计漂移后会遇到的情况。
+训练时文本也是逐步放出的，尚未到达的标签和推理时一样被屏蔽。
+更大误差（强行偏移六个标签）之后的恢复情况见
+[评测说明](docs/native_cursor_evaluation/README.md)。完整记号、掩码与损失定义见
+[docs/native_cursor_algorithm.md](docs/native_cursor_algorithm.md)（英文）。
 
 | | 研究评测 | 引擎验收 |
 | --- | --- | --- |
